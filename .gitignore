@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 .bedrock_agentcore.yaml
 .env
+data/
