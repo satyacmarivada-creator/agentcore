@@ -1,35 +1,48 @@
-# AgentCore Agent: local prototype
+# Parks & Recreation Reservations Agent (AgentCore prototype)
 
-A working AI agent built on **Amazon Bedrock AgentCore**, running fully on a laptop against a local LLM.
-The same code deploys to AWS AgentCore Runtime unchanged; only the model setting changes.
+An AI assistant for booking city park facilities (picnic pavilions, sports fields, courts and community
+center rooms), built on **Amazon Bedrock AgentCore** and running fully on a laptop against a local LLM.
+The same code deploys to AWS AgentCore Runtime; only the model setting changes.
 
-![Chat UI talking to the agent, with the tool-call trace expanded](docs/chat-ui.png)
+Residents can ask in plain language to:
+- find facilities ("What picnic pavilions do you have?")
+- check availability ("Is Tennis Court 1 free tomorrow morning?")
+- book ("Book Pavilion B next Saturday from 11 AM to 2 PM"), with a quote and a confirmation step
+- look up and cancel reservations
 
-*The chat UI ([agentcore-ui](https://github.com/satyacmarivada-creator/agentcore-ui)) talking to this agent.
-For "What is 1250.75 + 349.25?" the model chose the `add` tool, the tool computed 1600.0, and the model
-wrote the answer. For a general question it answered directly, with no tool call. Every step is traced.*
+## Demo
+
+![Demo: finding a pavilion, checking availability, and booking it](docs/demo.gif)
+
+**[Watch the demo video (MP4, 1 min)](docs/demo.mp4)**. A full booking with the chat UI
+([agentcore-ui](https://github.com/satyacmarivada-creator/agentcore-ui)) and a local model. Waits for the model
+are fast-forwarded and marked on screen; on a laptop CPU each answer took 25 to 45 seconds.
+
+In the demo, the user asks to book without giving contact details. The model tries to fill in placeholders, the
+code refuses, and the agent asks the user instead. The booking is only saved after the user confirms the quote.
 
 ## What this shows
 
-- **An agent that runs as an AgentCore service locally.** It exposes the same HTTP contract AWS uses
+- **An agent that runs as an AgentCore service locally**, on the same HTTP contract AWS uses
   (`POST /invocations`, `GET /ping`) on port 8080.
-- **Tool use.** The model decides when to call Python functions (here an `add` tool) and uses their results.
+- **Tool use against a real database.** The model can only see or change reservations through tools backed
+  by SQLite.
+- **Safety rules enforced in code, not left to the model** (see [Guardrails](#guardrails)).
 - **Swappable LLM.** A local model through Ollama (no cloud cost, no data leaves the machine) or Amazon Bedrock,
   chosen with one environment variable.
-- **Full execution trace.** Every model call and tool call is recorded and returned with each answer,
-  so you can see *how* the agent reached its answer, not just the answer.
-- **A browser chat UI** for trying it, in a separate repository.
+- **Full execution trace.** Every model call and tool call is recorded and returned with each answer.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    U[User] --> UI["Chat UI<br/>React + Vite<br/>:5173"]
+    U[Resident] --> UI["Chat UI<br/>React + Vite<br/>:5173"]
     UI -- "POST /invocations" --> APP
     subgraph AG["Agent (this repo) :8080"]
         APP["AgentCore app<br/>bedrock-agentcore SDK"] --> LOOP["Agent loop<br/>Strands Agents"]
-        LOOP <--> TOOLS["Tools<br/>add()"]
-        LOOP -. hooks .-> TR["Tracer<br/>model + tool steps"]
+        LOOP <--> TOOLS["Reservation tools<br/>+ guardrails"]
+        TOOLS <--> DB[("SQLite<br/>facilities,<br/>reservations")]
+        LOOP -. hooks .-> TR["Tracer"]
     end
     LOOP <--> LLM{{"LLM"}}
     LLM --- OL["Ollama, local<br/>qwen2.5:3b"]
@@ -40,33 +53,77 @@ flowchart LR
 |---|---|---|
 | Hosting contract | `bedrock-agentcore` (`BedrockAgentCoreApp`) | Same server locally and in AWS |
 | Agent loop and tools | `strands-agents` | Could be LangGraph, CrewAI or plain code |
+| Data | SQLite (`db.py`) | Portable SQL; Postgres (RDS/Aurora) for production |
 | LLM | Ollama locally, or Bedrock | `LLM_PROVIDER=ollama` (default) or `bedrock` |
 | Tracing | Strands hooks (`Tracer` in `agent.py`) | Returned in each response as `trace` |
 | Deploy CLI | `bedrock-agentcore-starter-toolkit` (`agentcore`) | For AWS AgentCore Runtime |
 
-## About AgentCore
+## Tools the agent can use
 
-Amazon Bedrock AgentCore is a set of AWS services for running agents in production:
-**Runtime** (serverless hosting), **Memory**, **Gateway** (tools and MCP), **Identity**, **Observability**,
-**Code Interpreter** and **Browser**.
+| Tool | What it does |
+|---|---|
+| `list_facilities` | Facilities by park and type, with capacity, hourly fee and amenities |
+| `check_availability` | Free and booked time ranges for a facility on a date |
+| `quote_reservation` | Step 1 of booking: validates the request and returns a quote. Saves nothing. Refuses details the user never gave |
+| `confirm_reservation` | Step 2: books a quote. Only accepted in a later user message |
+| `find_reservations` | Reservations for an email address |
+| `request_cancellation` | Step 1 of cancelling: shows the reservation. Changes nothing |
+| `confirm_cancellation` | Step 2: cancels. Only accepted in a later user message |
 
-AgentCore does not supply an LLM and does not require a particular agent framework. Its SDK wraps your code in
-an HTTP server, and that server runs the same on a laptop as in AWS. So development needs no AWS account.
+Sample data: 8 facilities across three fictional parks (Riverside Park, Maple Grove Park and Cedar Hills
+Community Center), bookable in whole hours from 8 AM to 8 PM.
+
+## Guardrails
+
+A small local model makes mistakes, so anything that matters is checked in code:
+
+| Risk seen in testing | Guardrail |
+|---|---|
+| Model booked before the user confirmed | Two-step tools. Confirmation is refused unless it comes in a **later** user message than the quote |
+| Model invented a name, email, party size, times or even a different facility | **Grounding check**: every detail in a quote must appear in what the user wrote (a facility may also come from the agent's earlier suggestion) |
+| Model turned "1 PM" into 14:00 | The model passes times as the user said them; code parses them (`parse_time`) |
+| Model picked a Sunday for "next Saturday" | A 14-day calendar in the system prompt, and a check that the date's weekday matches the one the user named |
+| Model searched the wrong park for a facility | Facilities are referred to by name and listed in the system prompt |
+| Model misreported free hours | Code returns ready-made ranges in 12-hour format ("8:00 AM - 8:00 PM") |
+| Model forgot its rules mid-conversation | Ollama's 4,096-token default context raised to 16,384; a **New chat** button clears old context |
+| Double booking, over capacity, past dates, bad email | Validated in `db.py` on every quote and again at confirmation |
+
+These rules have 60 automated tests (`tests/`), which run without an LLM.
+
+**Before and after.** Before the grounding check, a vague "book it" was enough for the model to pick a time
+itself (10 AM to 12 PM) and book it:
+
+<img src="docs/before-guardrails.png" alt="Before: the agent booked a time the user never gave" width="700">
+
+With the check, the model's attempt to quote with placeholder details (`<NAME>`, `<EMAIL>`, a party of 40) is
+refused, and the agent asks the user instead:
+
+<img src="docs/guardrail-refusal.png" alt="After: the quote with invented details is refused in code" width="700">
+
+And a correct booking, confirmed in a separate message, with every step in the trace:
+
+<img src="docs/booking-confirmed.png" alt="Booking confirmed with confirmation code and trace" width="700">
 
 ## Findings so far
 
 Measured on a laptop CPU, with no GPU:
 
-| Model | Tool question | Direct question | Tool-use reliability |
-|---|---|---|---|
-| `qwen2.5:3b` (local) | ~12 s | ~4 s | Good for matching tools; misuses tools when none fits |
-| `mistral` 7B (local) | ~57 s | n/a | Sometimes writes a tool call as text instead of making it |
+- **The guardrails held.** In end-to-end conversations after the guardrails were added, nothing incorrect was
+  saved: every invented detail, wrong date and unconfirmed booking was refused in code.
+- **A 3B model is not good enough for the conversation itself.** It invents details, picks wrong dates, and
+  sometimes cannot recover after a refusal (it once replied with an empty message). A good conversation often
+  needs a retry. The next step is a larger model: `qwen2.5:7b` locally, or Claude on Amazon Bedrock.
+- **The trace is essential.** It is how each of the problems above was found.
+- Speed with `qwen2.5:3b` on a laptop CPU: 4 to 45 seconds per answer, longer as the conversation grows.
+  `mistral` 7B took about a minute.
 
-- **Small models over-use the tools they have.** Asked to divide, `qwen2.5:3b` called `add` three times,
-  noticed the results were wrong, then did the division itself. The trace made this visible.
-  The fixes are tools that match the task, precise tool descriptions, and a system prompt.
-  Larger models choose tools far more reliably.
-- **The trace is essential.** A correct final answer does not mean the tool was used. Only the trace shows that.
+## Database: SQLite now, Postgres later
+
+SQLite is a full relational database stored in one file (`data/parks.db`, created on first run with sample
+data). It needs no server, which suits development. The SQL in `db.py` is plain and portable.
+
+Move to Postgres (Amazon RDS or Aurora) when several users or several copies of the agent share bookings, or
+when deploying to AgentCore Runtime, where local files do not persist between sessions.
 
 ## Run locally (no AWS needed)
 
@@ -87,8 +144,13 @@ Then talk to it in one of these ways:
 - **curl:**
   ```bash
   curl -X POST localhost:8080/invocations -H 'Content-Type: application/json' \
-       -d '{"prompt":"What is 21.5 + 20.5?"}'
+       -d '{"prompt":"What picnic pavilions do you have?"}'
   ```
+
+Run the tests:
+```bash
+pip install pytest && python -m pytest -q tests
+```
 
 Settings (environment variables):
 
@@ -98,9 +160,13 @@ Settings (environment variables):
 | `OLLAMA_MODEL` | `qwen2.5:3b` | Any model pulled into Ollama |
 | `OLLAMA_HOST` | `http://localhost:11434` | Where Ollama runs |
 | `BEDROCK_MODEL_ID` | Claude Sonnet 4.5 (US) | Used when `LLM_PROVIDER=bedrock` |
+| `PARKS_DB` | `data/parks.db` | SQLite database file |
 
 On WSL with Ollama installed on Windows, set `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` so that
 `localhost:11434` reaches it.
+
+Note: the conversation history and pending quotes live in the server's memory and are shared by everyone using
+it. That is fine for a single-user demo; per-user sessions come with AgentCore Memory.
 
 ## Use Amazon Bedrock instead (needs AWS credentials and Bedrock model access)
 
@@ -116,19 +182,20 @@ agentcore launch                     # builds in AWS CodeBuild and deploys
 agentcore invoke '{"prompt":"hi"}'
 ```
 
-A deployed agent cannot reach a local Ollama, so use Bedrock or another hosted model endpoint there.
+A deployed agent cannot reach a local Ollama or keep a local SQLite file, so use Bedrock and Postgres there.
 
 ## Next steps
 
-1. Better tools: a general `calculate` tool, precise descriptions and a system prompt.
-2. Streaming responses, so answers appear as they are generated.
-3. **AgentCore Memory**: conversation history that survives restarts.
-4. **AgentCore Gateway**: expose existing APIs to the agent as tools.
-5. Deploy to **AgentCore Runtime** with a Bedrock model, with traces in CloudWatch.
+1. Try a larger model (`qwen2.5:7b` or Bedrock) and compare the conversations.
+2. Per-user sessions and history with **AgentCore Memory**.
+3. Move data to Postgres; add payments, permits and recurring bookings.
+4. Expose existing city systems as tools through **AgentCore Gateway**.
+5. Deploy to **AgentCore Runtime**, with traces in CloudWatch.
 
 ## Files
 
-- `agent.py`: the agent (AgentCore app, Strands agent, `add` tool, model switch, tracer)
+- `agent.py`: the agent (AgentCore app, tools and guardrails, system prompt, model switch, tracer)
+- `db.py`: SQLite schema, sample facilities and booking rules
+- `tests/`: booking rule and guardrail tests (no LLM needed)
 - `chat.py`: terminal chat client that prints the trace
-- `requirements.txt`: Python dependencies
-- `docs/chat-ui.png`: screenshot
+- `docs/`: demo video (`demo.mp4`), animated demo (`demo.gif`) and screenshots
