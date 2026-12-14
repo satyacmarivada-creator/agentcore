@@ -17,6 +17,8 @@ Residents can ask in plain language to:
 **[Watch the demo video (MP4, 1 min)](docs/demo.mp4)**. A full booking with the chat UI
 ([agentcore-ui](https://github.com/satyacmarivada-creator/agentcore-ui)) and a local model. Waits for the model
 are fast-forwarded and marked on screen; on a laptop CPU each answer took 25 to 45 seconds.
+It was recorded with a headless browser on the same laptop. The bar at the top was added to the recording and shows
+the address the page was actually loaded from (`localhost:5174`) and the local agent and model endpoints.
 
 In the demo, the user asks to book without giving contact details. The model tries to fill in placeholders, the
 code refuses, and the agent asks the user instead. The booking is only saved after the user confirms the quote.
