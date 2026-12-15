@@ -304,10 +304,30 @@ consistent and the model does not have to guess.
   of stored personal data, and a human escalation path to staff.
 - **Cost controls:** AWS Budgets alerts, prompt caching, and the cheapest model that passes the evaluations.
 
+## How features are built
+
+New features follow [Spec Kit](https://github.com/github/spec-kit) spec-driven development with Claude Code:
+
+1. **Constitution**: [`.specify/memory/constitution.md`](.specify/memory/constitution.md) holds the
+   non-negotiable rules, for example "the model proposes; code decides", "details must come from the
+   resident", and "card numbers never reach the model". Every plan is checked against it.
+2. **Spec**: what the feature does for residents and staff, and why, in `specs/NNN-feature/spec.md`.
+3. **Clarify, plan, tasks, implement**: `/speckit-clarify`, `/speckit-plan`, `/speckit-tasks`,
+   `/speckit-analyze`, `/speckit-implement`, `/speckit-converge`.
+
+| Spec | Status |
+|---|---|
+| [001 Conversation history and short-term memory](specs/001-conversation-history/spec.md) | Draft: 2 open questions |
+
+To set up Spec Kit on another machine: `uv tool install specify-cli` (needs Python 3.11+, which `uv` can
+download), then open Claude Code in this folder; the `/speckit-*` skills are in `.claude/skills/`.
+
 ## Files
 
 - `agent.py`: the agent (AgentCore app, tools and guardrails, system prompt, model switch, tracer)
 - `db.py`: SQLite schema, sample facilities and booking rules
 - `tests/`: booking rule and guardrail tests (no LLM needed)
 - `chat.py`: terminal chat client that prints the trace
+- `.specify/`, `.claude/skills/`: Spec Kit templates, scripts, constitution and skills
+- `specs/`: feature specifications
 - `docs/`: demo video (`demo.mp4`), animated demo (`demo.gif`) and screenshots
