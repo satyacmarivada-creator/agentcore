@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,7 +31,7 @@
 
 ## Notes
 
-- Two clarifications remain open: how residents are identified before sign-in exists (FR-012), and how
-  long conversations are kept (FR-013). Resolve them with `/speckit-clarify` before `/speckit-plan`.
+- Clarified 2026-12-20: residents are identified by browser (FR-012); conversations are kept 30 days
+  (FR-013).
 - FR-016 names the constraint "single laptop, no cloud account" from the constitution (Principle VI);
   it states an environment requirement, not a technology choice.

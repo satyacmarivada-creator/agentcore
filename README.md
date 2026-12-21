@@ -33,6 +33,9 @@ code refuses, and the agent asks the user instead. The booking is only saved aft
 - **Swappable LLM.** A local model through Ollama (no cloud cost, no data leaves the machine) or Amazon Bedrock,
   chosen with one environment variable.
 - **Full execution trace.** Every model call and tool call is recorded and returned with each answer.
+- **Conversation history and memory** (see [Conversations and memory](#conversations-and-memory)). Each
+  resident has their own conversations, which survive restarts. Name and email are remembered only with
+  permission, and usual bookings are calculated from real bookings, never by the model.
 
 ## Architecture
 
@@ -71,6 +74,11 @@ flowchart LR
 | `find_reservations` | Reservations for an email address |
 | `request_cancellation` | Step 1 of cancelling: shows the reservation. Changes nothing |
 | `confirm_cancellation` | Step 2: cancels. Only accepted in a later user message |
+| `request_save_details` | Step 1 of remembering name and email the user typed; saves if the user is agreeing to an earlier offer |
+| `confirm_save_details` | Step 2: saves the offered name and email. Only accepted in a later user message |
+| `what_do_you_remember` | Exactly what is remembered: saved details and usual booking |
+| `request_forget_me` | Step 1 of erasing what is remembered. Erases nothing |
+| `confirm_forget_me` | Step 2: erases saved details and usual booking. Bookings are kept |
 
 Sample data: 8 facilities across three fictional parks (Riverside Park, Maple Grove Park and Cedar Hills
 Community Center), bookable in whole hours from 8 AM to 8 PM.
@@ -90,7 +98,7 @@ A small local model makes mistakes, so anything that matters is checked in code:
 | Model forgot its rules mid-conversation | Ollama's 4,096-token default context raised to 16,384; a **New chat** button clears old context |
 | Double booking, over capacity, past dates, bad email | Validated in `db.py` on every quote and again at confirmation |
 
-These rules have 60 automated tests (`tests/`), which run without an LLM.
+These rules, and conversations and memory, have 96 automated tests (`tests/`), which run without an LLM.
 
 **Before and after.** Before the grounding check, a vague "book it" was enough for the model to pick a time
 itself (10 AM to 12 PM) and book it:
@@ -106,6 +114,37 @@ And a correct booking, confirmed in a separate message, with every step in the t
 
 <img src="docs/booking-confirmed.png" alt="Booking confirmed with confirmation code and trace" width="700">
 
+## Conversations and memory
+
+Built with Spec Kit from [spec 001](specs/001-conversation-history/spec.md) (conversation history and
+short-term memory) and [spec 002](specs/002-long-term-memory/spec.md) (long-term memory).
+
+<img src="docs/history-and-memory.png" alt="Conversation list and remembered details in the sidebar" width="700">
+
+**Conversations (short-term memory)**
+- The browser keeps a random resident id. There is no sign-in yet, so history stays on that browser.
+- Each conversation is stored in SQLite: what the resident saw (with traces) and what the model saw
+  (through a Strands session manager). A conversation continues after the agent restarts.
+- Unconfirmed quotes and cancellations belong to their conversation and expire after 30 minutes, so a "yes" in
+  another conversation, or from another resident, books nothing.
+- The sidebar lists past conversations, newest first. **New chat** keeps the old one. Conversations can be
+  deleted, and are deleted automatically 30 days after the last message. Bookings are never affected.
+- On AWS, the SQLite session store is replaced by AgentCore Memory (`AgentCoreMemorySessionManager`) without
+  changing the agent.
+
+**Long-term memory**
+- **Name and email**, only with permission: after a booking the agent offers to remember them, and saves them
+  only if the resident agrees in a later message. Later conversations use them without asking again.
+- **Usual booking** (facility, time, party size), calculated in code from the resident's own confirmed bookings,
+  once there are at least two. "Book my usual on Saturday" then works.
+- Remembered details count as given by the resident in the grounding check; anything else is still refused.
+- The sidebar shows what is remembered, and **Forget me** erases it. Bookings are kept.
+- No language model writes memory. Extracting facts from conversations (AgentCore Memory's long-term
+  strategies) waits for a stronger model.
+
+API (`POST /invocations`, all with `resident_id`): chat (`prompt`, optional `conversation_id`), and actions
+`list`, `open`, `delete`, `memory`, `forget`. See the [contract](specs/001-conversation-history/contracts/invocations.md).
+
 ## Findings so far
 
 Measured on a laptop CPU, with no GPU:
@@ -115,6 +154,13 @@ Measured on a laptop CPU, with no GPU:
 - **A 3B model is not good enough for the conversation itself.** It invents details, picks wrong dates, and
   sometimes cannot recover after a refusal (it once replied with an empty message). A good conversation often
   needs a retry. The next step is a larger model: `qwen2.5:7b` locally, or Claude on Amazon Bedrock.
+- **Memory works end to end with the local model, but not smoothly.** In testing on 2026-12-20:
+  - A quote survived a restart of the agent and was then booked.
+  - A resident's "yes" in another conversation booked nothing.
+  - Saved details were used in a new conversation without asking again.
+  - It took several attempts: the 3B model often said "saved" before anything was saved, and sometimes
+    replied with nothing (the agent now shows "Sorry, I didn't catch that" instead of a blank). Nothing wrong
+    was ever saved or booked, because the code checks held.
 - **The trace is essential.** It is how each of the problems above was found.
 - Speed with `qwen2.5:3b` on a laptop CPU: 4 to 45 seconds per answer, longer as the conversation grows.
   `mistral` 7B took about a minute.
@@ -122,7 +168,8 @@ Measured on a laptop CPU, with no GPU:
 ## Database: SQLite now, Postgres later
 
 SQLite is a full relational database stored in one file (`data/parks.db`, created on first run with sample
-data). It needs no server, which suits development. The SQL in `db.py` is plain and portable.
+data). It needs no server, which suits development. The SQL in `db.py` and `memory.py` is plain and portable.
+The same file holds bookings, conversations and remembered details.
 
 Move to Postgres (Amazon RDS or Aurora) when several users or several copies of the agent share bookings, or
 when deploying to AgentCore Runtime, where local files do not persist between sessions.
@@ -146,8 +193,9 @@ Then talk to it in one of these ways:
 - **curl:**
   ```bash
   curl -X POST localhost:8080/invocations -H 'Content-Type: application/json' \
-       -d '{"prompt":"What picnic pavilions do you have?"}'
+       -d '{"resident_id":"me","prompt":"What picnic pavilions do you have?"}'
   ```
+  Pass the returned `conversation_id` in the next request to continue the conversation.
 
 Run the tests:
 ```bash
@@ -163,12 +211,14 @@ Settings (environment variables):
 | `OLLAMA_HOST` | `http://localhost:11434` | Where Ollama runs |
 | `BEDROCK_MODEL_ID` | Claude Sonnet 4.5 (US) | Used when `LLM_PROVIDER=bedrock` |
 | `PARKS_DB` | `data/parks.db` | SQLite database file |
+| `RETENTION_DAYS` | `30` | Conversations are deleted this many days after their last message |
+| `QUOTE_MINUTES` | `30` | Unconfirmed quotes and other pending actions expire after this many minutes |
 
 On WSL with Ollama installed on Windows, set `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` so that
 `localhost:11434` reaches it.
 
-Note: the conversation history and pending quotes live in the server's memory and are shared by everyone using
-it. That is fine for a single-user demo; per-user sessions come with AgentCore Memory.
+Note: the resident id kept in the browser works like a password for that resident's history and memory.
+That is fine for a prototype; real sign-in comes with AgentCore Identity (roadmap item 7).
 
 ## Use Amazon Bedrock instead (needs AWS credentials and Bedrock model access)
 
@@ -188,8 +238,8 @@ A deployed agent cannot reach a local Ollama or keep a local SQLite file, so use
 
 ## Roadmap
 
-Where the prototype goes next, roughly in order. Today everything runs on one laptop, with one shared conversation
-and no real users or payments.
+Where the prototype goes next, roughly in order. Today everything runs on one laptop, with no sign-in and no
+payments. Items 2 and 3 are built locally (see [Conversations and memory](#conversations-and-memory)).
 
 ### Target architecture
 
@@ -222,7 +272,7 @@ wrong tool calls, answer time and cost per booking.
 
 ### 2. Conversation history and short-term memory
 
-Today the server keeps one conversation in memory, shared by everyone, and loses it on restart.
+**Status: built locally (spec 001).** Still to do: switch to AgentCore Memory when deploying to AWS.
 
 - **Per-user sessions.** Each resident gets their own session id, so conversations never mix.
 - **Short-term memory with AgentCore Memory.** Store each turn as an event in the session, so a conversation
@@ -234,7 +284,10 @@ Today the server keeps one conversation in memory, shared by everyone, and loses
 
 ### 3. Long-term memory
 
-Facts that should outlive one conversation, extracted by AgentCore Memory's long-term strategies:
+**Status: built locally (spec 002)**, with saved details and usual bookings created by code. Still to do:
+summaries for staff, and AgentCore Memory's model-based extraction once a stronger model is in use.
+
+Facts that should outlive one conversation:
 
 - **Preferences:** usual park, facility type, typical party size, preferred times.
   "Book my usual pavilion for Saturday" becomes possible.
@@ -317,7 +370,8 @@ New features follow [Spec Kit](https://github.com/github/spec-kit) spec-driven d
 
 | Spec | Status |
 |---|---|
-| [001 Conversation history and short-term memory](specs/001-conversation-history/spec.md) | Draft: 2 open questions |
+| [001 Conversation history and short-term memory](specs/001-conversation-history/spec.md) | Built and tested locally |
+| [002 Long-term memory](specs/002-long-term-memory/spec.md) | Built and tested locally |
 
 To set up Spec Kit on another machine: `uv tool install specify-cli` (needs Python 3.11+, which `uv` can
 download), then open Claude Code in this folder; the `/speckit-*` skills are in `.claude/skills/`.
@@ -326,8 +380,9 @@ download), then open Claude Code in this folder; the `/speckit-*` skills are in 
 
 - `agent.py`: the agent (AgentCore app, tools and guardrails, system prompt, model switch, tracer)
 - `db.py`: SQLite schema, sample facilities and booking rules
+- `memory.py`: conversations, Strands session store, pending actions, remembered details and usual bookings
 - `tests/`: booking rule and guardrail tests (no LLM needed)
-- `chat.py`: terminal chat client that prints the trace
+- `chat.py`: terminal chat client that prints the trace (`new` starts a new conversation)
 - `.specify/`, `.claude/skills/`: Spec Kit templates, scripts, constitution and skills
 - `specs/`: feature specifications
 - `docs/`: demo video (`demo.mp4`), animated demo (`demo.gif`) and screenshots

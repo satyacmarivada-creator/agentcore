@@ -4,11 +4,19 @@
 
 **Created**: 2026-12-14
 
-**Status**: Draft
+**Status**: Clarified
 
 **Input**: User description: "Conversation history and short-term memory: give each resident their own
 conversations that survive restarts, let them see and reopen past conversations, and keep unconfirmed
 quotes and cancellations tied to the conversation they belong to."
+
+## Clarifications
+
+### Session 2026-12-20
+
+- Q: How is a resident identified before sign-in exists? → A: By browser. The browser keeps a random
+  resident identifier; history stays on that device and is lost if the browser's data is cleared.
+- Q: How long are conversations kept? → A: 30 days after the last message, then deleted automatically.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -140,12 +148,9 @@ reopened, while bookings made in it still exist.
 - **FR-010**: Residents MUST be able to delete one of their conversations; deletion MUST remove its
   messages and any unconfirmed quotes or cancellations in it, and MUST NOT affect bookings.
 - **FR-011**: Residents MUST only be able to list, open, continue or delete their own conversations.
-- **FR-012**: Residents are identified by [NEEDS CLARIFICATION: there is no sign-in yet. Should a
-  resident be identified by their browser (history stays on that device and is lost if browser data is
-  cleared) or by the email address they give (history follows them across devices, but anyone who
-  types their email could see it)?]
-- **FR-013**: Conversations MUST be deleted automatically after [NEEDS CLARIFICATION: how long should
-  conversations be kept: 30 days, 90 days, or 1 year?]
+- **FR-012**: Residents MUST be identified by a random identifier kept in their browser. Conversations
+  belong to that identifier; another browser or device starts with no history.
+- **FR-013**: Conversations MUST be deleted automatically 30 days after their last message.
 - **FR-014**: When a conversation is longer than the model can read at once, the assistant MUST still
   follow all its rules and use the most recent messages; the full history MUST remain stored and shown.
 - **FR-015**: The trace shown under each answer MUST continue to work for new and reopened conversations.
@@ -154,7 +159,7 @@ reopened, while bookings made in it still exist.
 
 ### Key Entities
 
-- **Resident**: the person using the assistant. Identified as decided in FR-012; owns conversations.
+- **Resident**: the person using the assistant. Identified by a random identifier kept in their browser (FR-012); owns conversations.
 - **Conversation**: one chat between a resident and the assistant. Has an owner, a title (derived from
   its first question), a creation time and a last-message time.
 - **Message**: one entry in a conversation: who sent it (resident or assistant), the text, the time, and
@@ -178,8 +183,8 @@ reopened, while bookings made in it still exist.
 
 ## Assumptions
 
-- Sign-in for residents is a separate, later feature (identity). Until then, residents are identified as
-  decided in FR-012.
+- Sign-in for residents is a separate, later feature (identity). Until then, residents are identified by
+  browser (FR-012); clearing the browser's data loses access to the history.
 - Long-term memory (preferences, remembered profile details) is a separate feature and out of scope.
 - Unconfirmed quotes expire after 30 minutes, matching the planned payment hold time.
 - Conversation titles are generated from the first question, without using the language model.

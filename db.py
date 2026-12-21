@@ -84,6 +84,9 @@ def init_db() -> None:
                 "INSERT INTO facilities (park, name, type, capacity, hourly_fee, amenities) VALUES (?,?,?,?,?,?)",
                 FACILITIES,
             )
+        # Added for long-term memory (spec 002): which resident's browser made the booking.
+        if "resident_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(reservations)")}:
+            conn.execute("ALTER TABLE reservations ADD COLUMN resident_id TEXT")
 
 
 def list_facilities(park: str = "", type: str = "") -> list[dict]:
@@ -109,7 +112,7 @@ def resolve_facility(ref: str | int) -> int:
     """Facility id from an id or a name such as "Pavilion B" or "tennis court 1 maple grove"."""
     if isinstance(ref, int) or str(ref).strip().isdigit():
         return int(ref)
-    words = str(ref).lower().replace(",", " ").split()
+    words = re.sub(r"[,()]", " ", str(ref).lower()).split()  # also "Pavilion B (Riverside Park)", as tools show it
     words = [w for w in words if w not in ("the", "at", "in", "park")]
     facilities = list_facilities()
     exact = [f for f in facilities if f["name"].lower() == str(ref).strip().lower()]
@@ -212,7 +215,7 @@ def _new_code() -> str:
 
 def make_reservation(
     facility_id: int, day: str, start_hour: int, end_hour: int, name: str, email: str, party_size: int,
-    today: Date | None = None, dry_run: bool = False,
+    today: Date | None = None, dry_run: bool = False, resident_id: str | None = None,
 ) -> dict:
     """Validate a booking and, unless dry_run, save it. dry_run returns the same summary without saving."""
     when = _parse_date(day)
@@ -261,9 +264,10 @@ def make_reservation(
             return summary
         code = _new_code()
         conn.execute(
-            "INSERT INTO reservations (code, facility_id, date, start_hour, end_hour, name, email, party_size, total_fee) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
-            (code, facility_id, day, start_hour, end_hour, name.strip(), email.strip().lower(), party_size, fee),
+            "INSERT INTO reservations (code, facility_id, date, start_hour, end_hour, name, email, party_size, "
+            "total_fee, resident_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (code, facility_id, day, start_hour, end_hour, name.strip(), email.strip().lower(), party_size, fee,
+             resident_id),
         )
     return {"confirmation_code": code, **summary, "status": "confirmed"}
 

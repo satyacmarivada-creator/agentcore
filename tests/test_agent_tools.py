@@ -1,10 +1,14 @@
 """The two-step confirm guard in the agent's tools. Calls the tools directly; no LLM involved."""
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 import agent
 import db
+import memory
+
+RESIDENT = "resident-1"
 
 DAY = (date.today() + timedelta(days=7)).isoformat()
 
@@ -13,14 +17,34 @@ DAY = (date.today() + timedelta(days=7)).isoformat()
 def fresh_state(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
     db.init_db()
-    agent.PENDING.clear()
-    agent.TURN = 1
-    agent.agent.messages.clear()
+    memory.init_memory()
+    use_conversation(RESIDENT)
     say("Book Pavilion A from 1 PM to 4 PM for Jordan Lee, jordan@example.com, 25 people")
 
 
+def use_conversation(resident, conversation_id=None):
+    """Make the tools act in a conversation, as chat() does for a request."""
+    cid = conversation_id or memory.start_conversation(resident)
+    agent.CURRENT = agent.Context(resident, cid, memory.next_turn(cid), SimpleNamespace(messages=[]))
+    return cid
+
+
+def next_turn():
+    """The resident sends another message."""
+    agent.CURRENT.turn = memory.next_turn(agent.CURRENT.conversation_id)
+
+
+def messages():
+    return agent.CURRENT.agent.messages
+
+
+def nothing_pending():
+    with db.connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM pending_actions").fetchone()[0] == 0
+
+
 def say(text, role="user"):
-    agent.agent.messages.append({"role": role, "content": [{"text": text}]})
+    messages().append({"role": role, "content": [{"text": text}]})
 
 
 def quote(**overrides):
@@ -44,7 +68,7 @@ def test_confirm_in_same_turn_is_refused():
 
 def test_confirm_in_next_turn_books():
     q = quote()
-    agent.TURN += 1
+    next_turn()
     booked = agent.confirm_reservation(q["quote_id"])
     assert booked["status"] == "confirmed" and booked["confirmation_code"].startswith("PR-")
     assert db.availability(1, DAY)["booked"] == ["1:00 PM - 4:00 PM"]
@@ -53,7 +77,7 @@ def test_confirm_in_next_turn_books():
 
 def test_quote_ids_stay_unique_after_confirming():
     first = quote()["quote_id"]
-    agent.TURN += 1
+    next_turn()
     agent.confirm_reservation(first)
     say("also 5 PM to 6 PM please")
     assert quote(start_time="5 PM", end_time="6 PM")["quote_id"] != first
@@ -62,26 +86,26 @@ def test_quote_ids_stay_unique_after_confirming():
 def test_slot_taken_between_quote_and_confirm():
     say("and the same for Sam Park, sam@example.com")
     q1, q2 = quote(), quote(name="Sam Park", email="sam@example.com")
-    agent.TURN += 1
+    next_turn()
     agent.confirm_reservation(q1["quote_id"])
     assert "already booked" in agent.confirm_reservation(q2["quote_id"])["error"]
 
 
 def test_cancel_needs_a_later_turn():
     q = quote()
-    agent.TURN += 1
+    next_turn()
     code = agent.confirm_reservation(q["quote_id"])["confirmation_code"]
-    agent.TURN += 1
+    next_turn()
     agent.request_cancellation(code)
     assert "not confirmed yet" in agent.confirm_cancellation(code)["error"]
-    agent.TURN += 1
+    next_turn()
     assert agent.confirm_cancellation(code)["status"] == "cancelled"
     assert db.availability(1, DAY)["booked"] == ["Nothing booked"]
 
 
 @pytest.mark.parametrize("ref,fid", [
     (1, 1), ("1", 1), ("Pavilion B", 2), ("pavilion b", 2), ("Tennis Court 2", 5),
-    ("basketball court", 6), ("meeting room", 8), ("Pavilion A at Riverside Park", 1),
+    ("basketball court", 6), ("meeting room", 8), ("Pavilion A at Riverside Park", 1), ("Pavilion B (Riverside Park)", 2),
 ])
 def test_resolve_facility(ref, fid):
     assert db.resolve_facility(ref) == fid
@@ -93,11 +117,10 @@ def test_resolve_facility_rejects(ref, message):
         db.resolve_facility(ref)
 
 
-def test_reset_clears_conversation_and_quotes():
+def test_reset_from_older_clients_is_accepted_and_changes_nothing():
     quote()
-    agent.agent.messages.append({"role": "user", "content": [{"text": "old"}]})
     assert agent.invoke({"reset": True})["result"] == "New conversation started."
-    assert agent.agent.messages == [] and agent.PENDING == {}
+    assert not nothing_pending()
 
 
 @pytest.mark.parametrize("overrides,message", [
@@ -110,11 +133,11 @@ def test_reset_clears_conversation_and_quotes():
 ])
 def test_invented_details_are_refused(overrides, message):
     assert message in quote(**overrides)["error"]
-    assert agent.PENDING == {}
+    assert nothing_pending()
 
 
 def test_facility_offered_earlier_by_agent_is_allowed():
-    agent.agent.messages.clear()
+    messages().clear()
     say("I need a pavilion")
     say("Pavilion B is free all day. Would you like it?", role="assistant")
     say("Yes, from 1 PM to 4 PM for Jordan Lee, jordan@example.com, 25 people")
@@ -122,7 +145,7 @@ def test_facility_offered_earlier_by_agent_is_allowed():
 
 
 def test_weekday_must_match():
-    agent.agent.messages.clear()
+    messages().clear()
     say("Book Pavilion A next Saturday 1 PM to 4 PM for Jordan Lee, jordan@example.com, 25 people")
     saturday = date.today() + timedelta(days=(5 - date.today().weekday()) % 7 or 7)
     assert "is a Sunday" in quote(date=(saturday + timedelta(days=1)).isoformat())["error"]
@@ -130,7 +153,7 @@ def test_weekday_must_match():
 
 
 def test_weekday_checked_even_after_earlier_tomorrow_question():
-    agent.agent.messages.clear()
+    messages().clear()
     say("Is Tennis Court 1 free tomorrow morning?")
     say("Book Pavilion A next Saturday 1 PM to 4 PM for Jordan Lee, jordan@example.com, 25 people")
     saturday = date.today() + timedelta(days=(5 - date.today().weekday()) % 7 or 7)
