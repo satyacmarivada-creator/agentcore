@@ -179,7 +179,27 @@ def test_reset_and_unknown_actions():
     assert "Unknown action" in agent.invoke({"action": "nope"})["error"]
 
 
-def test_empty_model_answer_gets_a_fallback(scripted):
+def test_empty_model_answer_gets_a_fallback_and_is_not_kept_in_the_history(scripted):
     scripted.reply = ""
     r = agent.chat(RESIDENT, None, "Yes, book it")
-    assert r["result"].startswith("Sorry, I didn't catch that") and any("EMPTY" in t for t in r["trace"])
+    assert r["result"] == agent.FALLBACK_REPLY and any("EMPTY" in t for t in r["trace"])
+    scripted.reply = "Booked."
+    agent.chat(RESIDENT, r["conversation_id"], "Yes, book this reservation")
+    history = [(m["role"], m["content"][0].get("text")) for m in scripted.seen[-1]]
+    assert history == [("user", "Yes, book it"), ("assistant", agent.FALLBACK_REPLY),
+                       ("user", "Yes, book this reservation")]
+
+
+def test_local_model_does_not_see_narration_next_to_earlier_tool_calls(scripted):
+    r = agent.chat(RESIDENT, None, "hello")
+    mixed = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "list_facilities", "input": {}}},
+                                              {"text": "Let me look that up."}]}
+    result = {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "[]"}]}}]}
+    for i, m in enumerate([mixed, result], start=2):
+        memory.SQLiteSessionRepository().create_message(
+            r["conversation_id"], "reservations", memory.SessionMessage.from_message(m, i))
+    agent.chat(RESIDENT, r["conversation_id"], "and now?")
+    seen = scripted.seen[-1][2]
+    assert seen["role"] == "assistant" and [list(c) for c in seen["content"]] == [["toolUse"]]
+    stored = memory.SQLiteSessionRepository().read_message(r["conversation_id"], "reservations", 2)
+    assert any("text" in c for c in stored.message["content"])  # storage keeps it

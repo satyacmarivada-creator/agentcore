@@ -139,6 +139,22 @@ class SQLiteSessionRepository(SessionRepository):
         return [SessionMessage.from_dict(json.loads(r["data"])) for r in rows]
 
 
+def replace_last_reply(session_id: str, agent_id: str, text: str) -> None:
+    """Overwrite the latest stored assistant message with `text`. Used when the model answered with nothing:
+    an empty answer left in the history makes small models keep answering with nothing."""
+    with db.connect() as conn:
+        row = conn.execute("SELECT message_id, data FROM agent_messages WHERE session_id = ? AND agent_id = ? "
+                           "ORDER BY message_id DESC LIMIT 1", (session_id, agent_id)).fetchone()
+        if not row:
+            return
+        data = json.loads(row["data"])
+        if data["message"]["role"] != "assistant":
+            return
+        data["message"]["content"] = [{"text": text}]
+        conn.execute("UPDATE agent_messages SET data = ? WHERE session_id = ? AND agent_id = ? AND message_id = ?",
+                     (json.dumps(data), session_id, agent_id, row["message_id"]))
+
+
 # ---------- Conversations and what the resident sees ----------
 
 def start_conversation(resident_id: str) -> str:

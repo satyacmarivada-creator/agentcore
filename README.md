@@ -23,6 +23,24 @@ the address the page was actually loaded from (`localhost:5174`) and the local a
 In the demo, the user asks to book without giving contact details. The model tries to fill in placeholders, the
 code refuses, and the agent asks the user instead. The booking is only saved after the user confirms the quote.
 
+### Memory demos
+
+| Short-term memory: conversation history | Long-term memory |
+|---|---|
+| [![Short-term memory demo](docs/memory-short-term.gif)](docs/memory-short-term.mp4) | [![Long-term memory demo](docs/memory-long-term.gif)](docs/memory-long-term.mp4) |
+| **[Watch (MP4, 2 min)](docs/memory-short-term.mp4)**. A quote belongs to its conversation: another resident's "yes" books nothing. The agent is restarted and the page reloaded; the conversation is back and the quote is confirmed. Then the sidebar: new chat, reopen, delete. | **[Watch (MP4, 2 min)](docs/memory-long-term.mp4)**. After a booking the agent offers to remember name and email, and saves them only when the resident agrees. A second booking in a new chat does not ask for them. Two matching bookings give a usual booking, then "book my usual", "what do you remember", and Forget me. |
+
+How these were recorded (same setup as above, recorded 2026-12-23):
+- Waits are fast-forwarded. When the small model did not finish a step, the recorder retried in other words, and
+  each retry is captioned in the video.
+- The model's own mistakes are left in: a wrong date in the Tennis Court answer, and "on Saturdays" in the usual
+  booking (the usual booking has no day).
+- It took several attempts:
+  - Short-term: four attempts. The first two failed on empty replies, which led to the two fixes in
+    [Findings](#findings-so-far). One was interrupted by the laptop sleeping.
+  - Long-term: two attempts. The first failed on an empty reply; the second used the check-then-book wording
+    shown in the video.
+
 ## What this shows
 
 - **An agent that runs as an AgentCore service locally**, on the same HTTP contract AWS uses
@@ -98,7 +116,7 @@ A small local model makes mistakes, so anything that matters is checked in code:
 | Model forgot its rules mid-conversation | Ollama's 4,096-token default context raised to 16,384; a **New chat** button clears old context |
 | Double booking, over capacity, past dates, bad email | Validated in `db.py` on every quote and again at confirmation |
 
-These rules, and conversations and memory, have 96 automated tests (`tests/`), which run without an LLM.
+These rules, and conversations and memory, have 97 automated tests (`tests/`), which run without an LLM.
 
 **Before and after.** Before the grounding check, a vague "book it" was enough for the model to pick a time
 itself (10 AM to 12 PM) and book it:
@@ -161,6 +179,15 @@ Measured on a laptop CPU, with no GPU:
   - It took several attempts: the 3B model often said "saved" before anything was saved, and sometimes
     replied with nothing (the agent now shows "Sorry, I didn't catch that" instead of a blank). Nothing wrong
     was ever saved or booked, because the code checks held.
+- **Empty replies from the local model had two causes in our own history handling, now fixed** (found while
+  recording the memory demos):
+  - An empty answer was stored in the history, and the model then kept answering with nothing. The fallback
+    reply is now stored instead.
+  - qwen2.5 through Ollama answers with nothing when an earlier assistant message contains both text and a
+    tool call. That text is now hidden from the local model; it stays in storage and on screen.
+  - A third case remains. In some conversations the model writes about 22 tokens that reach the agent as
+    neither text nor a tool call, most likely a tool call Ollama could not parse. It happens with or without
+    the memory feature, and rewording the request (check availability first, then book) avoids it.
 - **The trace is essential.** It is how each of the problems above was found.
 - Speed with `qwen2.5:3b` on a laptop CPU: 4 to 45 seconds per answer, longer as the conversation grows.
   `mistral` 7B took about a minute.
@@ -385,4 +412,5 @@ download), then open Claude Code in this folder; the `/speckit-*` skills are in 
 - `chat.py`: terminal chat client that prints the trace (`new` starts a new conversation)
 - `.specify/`, `.claude/skills/`: Spec Kit templates, scripts, constitution and skills
 - `specs/`: feature specifications
-- `docs/`: demo video (`demo.mp4`), animated demo (`demo.gif`) and screenshots
+- `docs/`: demo videos (`demo.mp4`, `memory-short-term.mp4`, `memory-long-term.mp4`), animated versions
+  (`.gif`) and screenshots

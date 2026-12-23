@@ -418,7 +418,17 @@ class Tracer(HookProvider):
 
 
 MODEL = build_model()
+FALLBACK_REPLY = "Sorry, I didn't catch that. Could you say it again in a few more words?"
 SESSIONS = memory.SQLiteSessionRepository()
+
+
+def hide_narration_next_to_tool_calls(messages: list) -> None:
+    """For local models: drop the text from earlier assistant messages that also call a tool.
+    qwen2.5 through Ollama answers with nothing when the history holds such mixed messages (found while recording
+    the memory demos). Only the model's view of earlier turns changes; storage and the displayed chat do not."""
+    for m in messages:
+        if m["role"] == "assistant" and any("toolUse" in c for c in m["content"]):
+            m["content"] = [c for c in m["content"] if "text" not in c]
 
 
 def chat(resident_id: str, conversation_id: str | None, prompt: str) -> dict:
@@ -434,13 +444,17 @@ def chat(resident_id: str, conversation_id: str | None, prompt: str) -> dict:
             system_prompt=system_prompt(resident_id),  # rebuilt each time: today's date and what is remembered
             session_manager=RepositorySessionManager(session_id=conversation_id, session_repository=SESSIONS),
         )
+        if os.getenv("LLM_PROVIDER", "ollama") == "ollama":
+            hide_narration_next_to_tool_calls(agent.messages)
         CURRENT = Context(resident_id, conversation_id, memory.next_turn(conversation_id), agent)
         memory.add_message(conversation_id, "user", prompt)
         try:
             answer = str(agent(prompt)).strip()
-            if not answer:  # small local models sometimes return nothing; never show a blank reply
+            if answer in ("", "[blank text]"):  # small local models sometimes return nothing
                 tracer.log("EMPTY answer from the model; a fallback reply was shown")
-                answer = "Sorry, I didn't catch that. Could you say it again in a few more words?"
+                answer = FALLBACK_REPLY
+                # Store the fallback instead of the empty answer, or the model copies the empty answer next time.
+                memory.replace_last_reply(conversation_id, agent.agent_id, answer)
         finally:
             CURRENT = None
         memory.add_message(conversation_id, "assistant", answer, tracer.steps)
