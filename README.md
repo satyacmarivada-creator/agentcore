@@ -32,7 +32,18 @@ code refuses, and the agent asks the user instead. The booking is only saved aft
 | [![Short-term memory demo](docs/memory-short-term.gif)](docs/memory-short-term.mp4) | [![Long-term memory demo](docs/memory-long-term.gif)](docs/memory-long-term.mp4) |
 | **[Watch (MP4, 2 min)](docs/memory-short-term.mp4)**. A quote belongs to its conversation: another resident's "yes" books nothing. The agent is restarted and the page reloaded; the conversation is back and the quote is confirmed. Then the sidebar: new chat, reopen, delete. | **[Watch (MP4, 2 min)](docs/memory-long-term.mp4)**. After a booking the agent offers to remember name and email, and saves them only when the resident agrees. A second booking in a new chat does not ask for them. Two matching bookings give a usual booking, then "book my usual", "what do you remember", and Forget me. |
 
-How these were recorded (same setup as above, recorded 2026-12-23):
+### Photo reports and voice demo
+
+[![Photo report and voice demo](docs/photo-reports-voice.gif)](docs/photo-reports-voice.mp4)
+
+**[Watch (MP4, 1 min)](docs/photo-reports-voice.mp4)**. The + menu, a photo of a broken bench, a spoken
+sentence turned into text, the photo description and report preview, and the report filed after "yes". Recorded
+2026-12-25 against a test agent with its own database. The microphone is Chromium's fake test device playing a
+Windows text-to-speech sentence. Photo: "Broken Bench" by Rob Swystun,
+[CC BY 2.0](https://creativecommons.org/licenses/by/2.0/), via
+[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Broken_Bench_(20949764078).jpg).
+
+How the memory demos were recorded (same setup as above, recorded 2026-12-23):
 - Waits are fast-forwarded. When the small model did not finish a step, the recorder retried in other words, and
   each retry is captioned in the video.
 - The model's own mistakes are left in: a wrong date in the Tennis Court answer, and "on Saturdays" in the usual
@@ -56,6 +67,9 @@ How these were recorded (same setup as above, recorded 2026-12-23):
 - **Conversation history and memory** (see [Conversations and memory](#conversations-and-memory)). Each
   resident has their own conversations, which survive restarts. Name and email are remembered only with
   permission, and usual bookings are calculated from real bookings, never by the model.
+- **Photos and voice, still local** (see [Photo reports and voice input](#photo-reports-voice)). Residents add a
+  photo of a problem with the **+** button and the agent files a maintenance report; a microphone button turns
+  speech into text. A local vision model and local Whisper do the work; nothing leaves the laptop.
 
 ## Architecture
 
@@ -99,6 +113,8 @@ flowchart LR
 | `what_do_you_remember` | Exactly what is remembered: saved details and usual booking |
 | `request_forget_me` | Step 1 of erasing what is remembered. Erases nothing |
 | `confirm_forget_me` | Step 2: erases saved details and usual booking. Bookings are kept |
+| `request_problem_report` | Step 1 of reporting a maintenance problem: facility (named by the resident) and problem, photo attached if sent. Files nothing |
+| `confirm_problem_report` | Step 2: files the report and returns a report code (`MR-...`). Only accepted in a later user message |
 
 Sample data: 8 facilities across three fictional parks (Riverside Park, Maple Grove Park and Cedar Hills
 Community Center), bookable in whole hours from 8 AM to 8 PM.
@@ -117,8 +133,10 @@ A small local model makes mistakes, so anything that matters is checked in code:
 | Model misreported free hours | Code returns ready-made ranges in 12-hour format ("8:00 AM - 8:00 PM") |
 | Model forgot its rules mid-conversation | Ollama's 4,096-token default context raised to 16,384; a **New chat** button clears old context |
 | Double booking, over capacity, past dates, bad email | Validated in `db.py` on every quote and again at confirmation |
+| Model might take the facility from what it "sees" in a photo | A report's facility must appear in what the resident typed; the photo description only counts for the problem |
+| Model repeated the internal photo label in its reply | The label is removed from answers in code |
 
-These rules, and conversations and memory, have 97 automated tests (`tests/`), which run without an LLM.
+These rules, conversations, memory, and photo reports and voice have 116 automated tests (`tests/`), which run without an LLM.
 
 **Before and after.** Before the grounding check, a vague "book it" was enough for the model to pick a time
 itself (10 AM to 12 PM) and book it:
@@ -164,6 +182,41 @@ short-term memory) and [spec 002](specs/002-long-term-memory/spec.md) (long-term
 
 API (`POST /invocations`, all with `resident_id`): chat (`prompt`, optional `conversation_id`), and actions
 `list`, `open`, `delete`, `memory`, `forget`. See the [contract](specs/001-conversation-history/contracts/invocations.md).
+
+<a id="photo-reports-voice"></a>
+## Photo reports and voice input
+
+Built with Spec Kit from [spec 003](specs/003-photo-reports-voice/spec.md).
+
+**Photo problem reports**
+- The **+** button in the chat box has **Add photo** and **Add video** (shown as coming later). A chosen photo is
+  made smaller in the browser (at most 1024 px) and shown as a preview that can be removed before sending.
+- The agent checks the photo (JPEG, PNG or WebP by its bytes, at most 5 MB), stores it with the conversation, and
+  asks a local vision model (`qwen2.5vl:3b` in Ollama) what problem it shows. That description is added to the
+  resident's message for the usual text model, which keeps doing all the tool calls. The trace starts with a
+  `PHOTO described` step.
+- Filing a report takes two steps, like a booking: a preview (facility, problem, photo attached), then a report code
+  only after the resident confirms in a later message. The facility must be one the resident named.
+- Photos are deleted with their conversation (by the resident, or after 30 days) unless they belong to a filed
+  report. Forget me removes the resident's link to their reports. Staff read reports from the database for now.
+
+**Voice input**
+- The microphone button records up to 60 seconds. The agent turns the recording into text with local Whisper
+  (`faster-whisper`, `base.en`) in memory, and the words appear in the input box to check before sending.
+- The recording is never stored, logged or traced. Facility names are given to Whisper as hints, so "Tennis
+  Court 1" is not written "tennis court one".
+
+API additions: chat accepts `photo: {media_type, data}` (base64); new action `transcribe` with
+`audio: {media_type, data}`. See the [contract changes](specs/003-photo-reports-voice/contracts/invocations.md).
+
+**Measured on the laptop (2026-12-25)**
+- Photo description with `qwen2.5vl:3b`: 9 to 14 seconds once the model is loaded; about 3 minutes when it has
+  to be loaded first. The agent asks Ollama to keep it loaded for 30 minutes (`VISION_KEEP_ALIVE`).
+- Speech to text: about 2 seconds for a short sentence (6 seconds for the first one, while Whisper loads).
+- End to end with the real models, a broken-bench photo with "This bench at Pavilion B is broken" gave a
+  correct description and preview, and "yes" filed the report. The first attempts showed three problems, now
+  fixed: the reply repeated the internal photo label, did not say what the photo showed, and claimed the report
+  status could be checked in the chat (it cannot yet).
 
 ## Findings so far
 
@@ -242,6 +295,10 @@ Settings (environment variables):
 | `PARKS_DB` | `data/parks.db` | SQLite database file |
 | `RETENTION_DAYS` | `30` | Conversations are deleted this many days after their last message |
 | `QUOTE_MINUTES` | `30` | Unconfirmed quotes and other pending actions expire after this many minutes |
+| `VISION_MODEL` | `qwen2.5vl:3b` | Ollama model that describes photos (`ollama pull qwen2.5vl:3b`) |
+| `VISION_KEEP_ALIVE` | `30m` | How long Ollama keeps the vision model loaded after a photo |
+| `WHISPER_MODEL` | `base.en` | faster-whisper model for voice input (downloaded on first use, ~150 MB) |
+| `MAX_PHOTO_MB` / `MAX_AUDIO_MB` | `5` / `3` | Largest photo and recording accepted |
 
 On WSL with Ollama installed on Windows, set `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` so that
 `localhost:11434` reaches it.
@@ -401,6 +458,7 @@ New features follow [Spec Kit](https://github.com/github/spec-kit) spec-driven d
 |---|---|
 | [001 Conversation history and short-term memory](specs/001-conversation-history/spec.md) | Built and tested locally |
 | [002 Long-term memory](specs/002-long-term-memory/spec.md) | Built and tested locally |
+| [003 Photo problem reports and voice input](specs/003-photo-reports-voice/spec.md) | Built and tested locally |
 
 To set up Spec Kit on another machine: `uv tool install specify-cli` (needs Python 3.11+, which `uv` can
 download), then open Claude Code in this folder; the `/speckit-*` skills are in `.claude/skills/`.
@@ -409,11 +467,14 @@ download), then open Claude Code in this folder; the `/speckit-*` skills are in 
 
 - `agent.py`: the agent (AgentCore app, tools and guardrails, system prompt, model switch, tracer)
 - `db.py`: SQLite schema, sample facilities and booking rules
-- `memory.py`: conversations, Strands session store, pending actions, remembered details and usual bookings
+- `memory.py`: conversations, Strands session store, pending actions, remembered details and usual bookings,
+  photos and problem reports
+- `media.py`: photo checks, photo description (local vision model) and speech to text (local Whisper)
 - `tests/`: booking rule and guardrail tests (no LLM needed)
 - `chat.py`: terminal chat client that prints the trace (`new` starts a new conversation)
 - `.specify/`, `.claude/skills/`: Spec Kit templates, scripts, constitution and skills
 - `specs/`: feature specifications
 - `DEMOS.md`: all demo videos on one page (GIFs); `docs/index.html`: the same videos with players, served by GitHub Pages
-- `docs/`: demo videos (`demo.mp4`, `memory-short-term.mp4`, `memory-long-term.mp4`), animated versions
+- `docs/`: demo videos (`demo.mp4`, `memory-short-term.mp4`, `memory-long-term.mp4`,
+  `photo-reports-voice.mp4`), animated versions
   (`.gif`) and screenshots

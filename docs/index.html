@@ -43,6 +43,7 @@
     <a href="#booking">1. Booking</a>
     <a href="#short-term">2. Short-term memory</a>
     <a href="#long-term">3. Long-term memory</a>
+    <a href="#photo-voice">4. Photo reports and voice</a>
   </nav>
 
   <section id="booking">
@@ -78,6 +79,24 @@
       <li>A second booking, in a new chat, does not ask for them again.</li>
       <li>Two matching bookings make a "usual" booking. Then "book my usual", "what do you remember", and Forget me.</li>
     </ul>
+  </section>
+
+  <section id="photo-voice">
+    <h2>4. Photo problem reports and voice input</h2>
+    <p class="len">1 min</p>
+    <video controls preload="metadata" src="photo-reports-voice.mp4"></video>
+    <ul>
+      <li>The new + button: Add photo, and Add video marked as coming later.</li>
+      <li>A photo of a broken bench, and the microphone: the spoken sentence becomes text in the input box
+      (local Whisper; the recording is not kept).</li>
+      <li>A local vision model describes the photo and the agent shows a report preview. Nothing is filed yet.</li>
+      <li>"Yes, please file it" in the next message files the report and gives a report code.</li>
+      <li>After a reload, the conversation comes back with its photo.</li>
+    </ul>
+    <p class="note">The microphone is Chromium's fake test device playing a sentence made with Windows
+    text-to-speech. Photo: "Broken Bench" by Rob Swystun,
+    <a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a>, via
+    <a href="https://commons.wikimedia.org/wiki/File:Broken_Bench_(20949764078).jpg">Wikimedia Commons</a>.</p>
   </section>
 
   <p class="note">How these were recorded: a headless browser drove the UI on the same laptop. When the small model

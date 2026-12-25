@@ -4,11 +4,15 @@ Short-term memory (spec 001): each resident's conversations, what the model saw 
 and what the resident saw (messages with traces), plus actions waiting for confirmation.
 Long-term memory (spec 002): a profile saved with the resident's permission, and habits calculated in code
 from the resident's own confirmed bookings. No language model writes memory.
+Photos and problem reports (spec 003): photos sent in a conversation, and reports filed from it.
 
 On AWS, SQLiteSessionRepository is replaced by AgentCore Memory's AgentCoreMemorySessionManager.
 """
+import base64
 import json
 import os
+import random
+import string
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -74,7 +78,28 @@ CREATE TABLE IF NOT EXISTS resident_profiles (
     email       TEXT NOT NULL,
     saved_at    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS photos (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    resident_id     TEXT NOT NULL,
+    media_type      TEXT NOT NULL,
+    data            BLOB NOT NULL,
+    description     TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_photos_conv ON photos(conversation_id, created_at);
+CREATE TABLE IF NOT EXISTS problem_reports (
+    code            TEXT    PRIMARY KEY,
+    resident_id     TEXT,               -- NULL after Forget me
+    conversation_id TEXT    NOT NULL,
+    facility_id     INTEGER NOT NULL REFERENCES facilities(id),
+    problem         TEXT    NOT NULL,
+    photo_id        TEXT    REFERENCES photos(id),
+    status          TEXT    NOT NULL DEFAULT 'open',
+    created_at      TEXT    NOT NULL
+);
 """
+PHOTO_MINUTES = 30  # a report uses the newest photo of the conversation if it was sent this recently
 
 
 def _now() -> datetime:
@@ -84,6 +109,9 @@ def _now() -> datetime:
 def init_memory() -> None:
     with db.connect() as conn:
         conn.executescript(SCHEMA)
+        columns = [r["name"] for r in conn.execute("PRAGMA table_info(chat_messages)")]
+        if "photo_id" not in columns:  # databases from before spec 003
+            conn.execute("ALTER TABLE chat_messages ADD COLUMN photo_id TEXT")
     purge_old()
 
 
@@ -196,13 +224,15 @@ def make_title(text: str) -> str:
     return cut + "..."
 
 
-def add_message(conversation_id: str, role: str, text: str, trace: list | None = None) -> None:
+def add_message(conversation_id: str, role: str, text: str, trace: list | None = None,
+                photo_id: str | None = None) -> None:
     now = _now().isoformat()
     with db.connect() as conn:
         seq = conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages WHERE conversation_id = ?",
                            (conversation_id,)).fetchone()[0]
-        conn.execute("INSERT INTO chat_messages VALUES (?, ?, ?, ?, ?, ?)",
-                     (conversation_id, seq, role, text, json.dumps(trace or []), now))
+        conn.execute("INSERT INTO chat_messages (conversation_id, seq, role, text, trace, created_at, photo_id) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (conversation_id, seq, role, text, json.dumps(trace or []), now, photo_id))
         conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
         if role == "user":
             conn.execute("UPDATE conversations SET title = ? WHERE id = ? AND title = ''",
@@ -222,13 +252,24 @@ def list_conversations(resident_id: str) -> list[dict]:
 
 def get_messages(conversation_id: str) -> list[dict]:
     with db.connect() as conn:
-        rows = conn.execute("SELECT role, text, trace FROM chat_messages WHERE conversation_id = ? ORDER BY seq",
-                            (conversation_id,)).fetchall()
-    return [{"role": r["role"], "text": r["text"], "trace": json.loads(r["trace"])} for r in rows]
+        rows = conn.execute(
+            "SELECT m.role, m.text, m.trace, p.media_type, p.data FROM chat_messages m "
+            "LEFT JOIN photos p ON p.id = m.photo_id AND p.conversation_id = m.conversation_id "
+            "WHERE m.conversation_id = ? ORDER BY m.seq", (conversation_id,)).fetchall()
+    messages = []
+    for r in rows:
+        message = {"role": r["role"], "text": r["text"], "trace": json.loads(r["trace"])}
+        if r["data"] is not None:
+            message["photo"] = f"data:{r['media_type']};base64,{base64.b64encode(r['data']).decode()}"
+        messages.append(message)
+    return messages
 
 
 def _delete(conn, conversation_ids: list[str]) -> None:
     for cid in conversation_ids:
+        # Photos go with the conversation, except those kept as part of a filed problem report.
+        conn.execute("DELETE FROM photos WHERE conversation_id = ? AND id NOT IN "
+                     "(SELECT photo_id FROM problem_reports WHERE photo_id IS NOT NULL)", (cid,))
         for table, column in [("chat_messages", "conversation_id"), ("pending_actions", "conversation_id"),
                               ("agent_messages", "session_id"), ("agent_states", "session_id"),
                               ("agent_sessions", "session_id"), ("conversations", "id")]:
@@ -299,6 +340,7 @@ def forget_resident(resident_id: str) -> None:
     with db.connect() as conn:
         conn.execute("DELETE FROM resident_profiles WHERE resident_id = ?", (resident_id,))
         conn.execute("UPDATE reservations SET resident_id = NULL WHERE resident_id = ?", (resident_id,))
+        conn.execute("UPDATE problem_reports SET resident_id = NULL WHERE resident_id = ?", (resident_id,))
         conn.execute("DELETE FROM pending_actions WHERE key = 'profile' AND conversation_id IN "
                      "(SELECT id FROM conversations WHERE resident_id = ?)", (resident_id,))
 
@@ -338,3 +380,52 @@ def about_resident(resident_id: str) -> str:
         lines.append(f"- Usual booking (from {usual['bookings']} past bookings): {usual['usual_facility']}, "
                      f"{usual['usual_time']}, party of {usual['usual_party_size']}")
     return "\n".join(lines)
+
+
+# ---------- Photos and problem reports (spec 003) ----------
+
+def add_photo(conversation_id: str, resident_id: str, raw: bytes, media_type: str) -> str:
+    photo_id = uuid.uuid4().hex
+    with db.connect() as conn:
+        conn.execute("INSERT INTO photos (id, conversation_id, resident_id, media_type, data, created_at) "
+                     "VALUES (?, ?, ?, ?, ?, ?)",
+                     (photo_id, conversation_id, resident_id, media_type, raw, _now().isoformat()))
+    return photo_id
+
+
+def set_photo_description(photo_id: str, description: str) -> None:
+    with db.connect() as conn:
+        conn.execute("UPDATE photos SET description = ? WHERE id = ?", (description, photo_id))
+
+
+def recent_photo(conversation_id: str) -> dict | None:
+    """The newest photo of the conversation, if it was sent in the last PHOTO_MINUTES minutes."""
+    since = (_now() - timedelta(minutes=PHOTO_MINUTES)).isoformat()
+    with db.connect() as conn:
+        row = conn.execute("SELECT id, description FROM photos WHERE conversation_id = ? AND created_at >= ? "
+                           "ORDER BY created_at DESC LIMIT 1", (conversation_id, since)).fetchone()
+    return dict(row) if row else None
+
+
+def photo_descriptions(conversation_id: str) -> str:
+    with db.connect() as conn:
+        rows = conn.execute("SELECT description FROM photos WHERE conversation_id = ?", (conversation_id,))
+        return " ".join(r["description"] for r in rows)
+
+
+def file_report(resident_id: str, conversation_id: str, facility_id: int, problem: str,
+                photo_id: str | None) -> dict:
+    with db.connect() as conn:
+        while True:
+            code = "MR-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+            if not conn.execute("SELECT 1 FROM problem_reports WHERE code = ?", (code,)).fetchone():
+                break
+        conn.execute("INSERT INTO problem_reports VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
+                     (code, resident_id, conversation_id, facility_id, problem, photo_id, _now().isoformat()))
+    return {"report_code": code, "status": "open"}
+
+
+def get_report(code: str) -> dict | None:
+    with db.connect() as conn:
+        row = conn.execute("SELECT * FROM problem_reports WHERE code = ?", (code,)).fetchone()
+    return dict(row) if row else None

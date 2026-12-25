@@ -1,6 +1,6 @@
 # Demo videos
 
-All three demos on one page. Each one was recorded on a laptop against the local agent
+All four demos on one page. Each one was recorded on a laptop against the local agent
 on `localhost`, the chat UI ([agentcore-ui](https://github.com/satyacmarivada-creator/agentcore-ui)) and a local
 model in Ollama (`qwen2.5:3b`). No AWS is involved. The bar at the top of each video shows the address the page was
 loaded from. Waits for the model are fast-forwarded and marked on screen.
@@ -37,6 +37,22 @@ saved only after the resident confirms the quote.
   agrees.
 - A second booking, in a new chat, does not ask for them again.
 - Two matching bookings make a "usual" booking. Then "book my usual", "what do you remember", and Forget me.
+
+## 4. Photo problem reports and voice input (1 min)
+
+[![Photo report and voice demo](docs/photo-reports-voice.gif)](docs/photo-reports-voice.mp4)
+
+**[Watch (MP4, 1 min)](docs/photo-reports-voice.mp4)**
+
+- The new **+** button: Add photo, and Add video marked as coming later.
+- A photo of a broken bench, and the microphone: the spoken sentence becomes text in the input box (local Whisper).
+- A local vision model describes the photo, and the agent shows a report preview. Nothing is filed yet.
+- "Yes, please file it" in the next message files the report and gives a report code.
+- After a reload, the conversation comes back with its photo.
+
+The microphone in this recording is Chromium's fake test device playing a sentence made with Windows text-to-speech.
+Photo: "Broken Bench" by Rob Swystun, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/), via
+[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Broken_Bench_(20949764078).jpg).
 
 ## How they were recorded
 

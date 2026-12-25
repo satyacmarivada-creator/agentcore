@@ -18,6 +18,7 @@ from strands.hooks import (
 from strands.session.repository_session_manager import RepositorySessionManager
 
 import db
+import media
 import memory
 
 app = BedrockAgentCoreApp()
@@ -98,6 +99,9 @@ def _remembered_text() -> str:
     return " ".join(parts)
 
 
+PHOTO_MARK = "[Photo from the resident]"
+
+
 def _typed_text() -> tuple[str, str]:
     """(everything the user typed, what the agent said in earlier turns), lowercased. Tool data is excluded."""
     user, earlier_agent, last_user = [], [], 0
@@ -106,7 +110,8 @@ def _typed_text() -> tuple[str, str]:
         if m["role"] == "user" and any("text" in c for c in m["content"]):
             last_user = i
     for i, m in enumerate(msgs):
-        texts = [c["text"] for c in m["content"] if "text" in c]
+        # Photo descriptions are written by the vision model, not typed by the resident: left out here.
+        texts = [c["text"] for c in m["content"] if "text" in c and not c["text"].startswith(PHOTO_MARK)]
         if m["role"] == "user":
             user += texts
         elif i < last_user:
@@ -317,9 +322,63 @@ def confirm_forget_me() -> dict:
     return {"status": "erased", "note": "Saved details and usual booking are erased. Bookings are kept."}
 
 
+# ---------- Problem reports (spec 003): filing also takes two steps ----------
+
+_WORD = re.compile(r"[a-z]{4,}")
+
+
+@tool
+def request_problem_report(facility: str, problem: str) -> dict:
+    """Step 1 of reporting a maintenance problem (damage, hazard, mess, graffiti) at a facility.
+    Nothing is filed yet: show the user the report and ask them to confirm.
+
+    Args:
+        facility: The facility name exactly as the user typed it, e.g. "Pavilion B".
+        problem: A short description of the problem, from the user's words and the photo description.
+    """
+    user, _ = _typed_text()
+    try:
+        facility_id = db.resolve_facility(facility)
+    except db.BookingError:
+        return {"error": f"There is no facility called {facility!r}. Ask the user which facility it is."}
+    fname = next(f["name"] for f in db.list_facilities() if f["id"] == facility_id)
+    if fname.lower() not in user:
+        return {"error": "The user has not said which facility this is. Ask them. Do not guess from the photo."}
+    known = set(_WORD.findall(user + " " + memory.photo_descriptions(CURRENT.conversation_id).lower()))
+    if not problem.strip() or not set(_WORD.findall(problem.lower())) & known:
+        return {"error": "Describe the problem using the user's words or the photo description. "
+                         "If the problem is unclear, ask the user what is wrong."}
+    photo = memory.recent_photo(CURRENT.conversation_id)
+    details = {"facility_id": facility_id, "facility": fname, "problem": problem.strip(),
+               "photo_id": photo["id"] if photo else None}
+    memory.add_pending(CURRENT.conversation_id, "report", CURRENT.turn, details)
+    # Status first, so it is visible in the trace, which shortens long results.
+    preview = {"status": "NOT FILED YET", "facility": fname, "problem": problem.strip(),
+               "photo_attached": bool(photo)}
+    if photo and photo["description"]:
+        preview["photo_shows"] = photo["description"]
+    return {**preview, "next": "Tell the user what the photo shows, show this report (facility, problem, "
+                               "photo attached) and ask: Shall I file it?"}
+
+
+@tool
+def confirm_problem_report() -> dict:
+    """Step 2 of reporting a problem: file the report shown to the user. Only call this after the user agreed."""
+    details, problem = _pending_from_earlier_turn("report")
+    if problem:
+        return {"error": problem}
+    memory.remove_pending(CURRENT.conversation_id, "report")
+    filed = memory.file_report(CURRENT.resident_id, CURRENT.conversation_id, details["facility_id"],
+                               details["problem"], details["photo_id"])
+    return {**filed, "facility": details["facility"], "problem": details["problem"],
+            "note": "Give the user the report code. Staff will review the report. "
+                    "Residents cannot check report status in this chat yet."}
+
+
 TOOLS = [list_facilities, check_availability, quote_reservation, confirm_reservation,
          find_reservations, request_cancellation, confirm_cancellation,
-         request_save_details, confirm_save_details, what_do_you_remember, request_forget_me, confirm_forget_me]
+         request_save_details, confirm_save_details, what_do_you_remember, request_forget_me, confirm_forget_me,
+         request_problem_report, confirm_problem_report]
 
 
 def system_prompt(resident_id: str = "") -> str:
@@ -332,7 +391,7 @@ def system_prompt(resident_id: str = "") -> str:
     )
     return f"""You are the reservations assistant for the city Parks and Recreation department.
 You help residents find park facilities (picnic pavilions, sports fields, courts, community center rooms),
-check availability, make reservations, look up reservations and cancel them.
+check availability, make reservations, look up reservations and cancel them, and report maintenance problems.
 
 Today is {today:%A}, {today.isoformat()}. Use this calendar for dates like "tomorrow" or "next Saturday";
 the first date with that weekday after today is the one meant. Never calculate dates yourself.
@@ -366,6 +425,11 @@ Rules:
   Only if they agree in their next message, call confirm_save_details.
 - If the user asks what you remember, call what_do_you_remember. To forget them, call request_forget_me,
   show what will be erased and ask them to confirm; after they say yes, call confirm_forget_me.
+- Photos: a message may contain "[Photo from the resident]" followed by a description of the photo. Tell the
+  user briefly what the photo shows. If it shows a problem, offer to report it.
+- Reporting a problem: you need the facility, named by the user (ask if they did not say; never guess it from
+  the photo), and the problem. Call request_problem_report, show the report (facility, problem, photo attached)
+  and ask "Shall I file it?". Only after the user says yes, call confirm_problem_report and give the report code.
 - For questions unrelated to parks and recreation, say briefly that you can only help with park reservations.
 - Keep answers short and friendly."""
 
@@ -431,14 +495,35 @@ def hide_narration_next_to_tool_calls(messages: list) -> None:
             m["content"] = [c for c in m["content"] if "text" not in c]
 
 
-def chat(resident_id: str, conversation_id: str | None, prompt: str) -> dict:
+PHOTO_UNAVAILABLE = ("The resident sent a photo, but photos cannot be looked at right now. Tell them, and say "
+                     "they can describe the problem in words instead.")
+
+
+def chat(resident_id: str, conversation_id: str | None, prompt: str, photo: dict | None = None) -> dict:
     """Answer one message in a resident's conversation. The conversation is loaded from and saved to storage."""
     global CURRENT
     if conversation_id and not memory.get_conversation(resident_id, conversation_id):
         return {"error": "Conversation not found."}
+    raw = None
+    if photo:
+        try:
+            raw, media_type = media.check_photo(photo)
+        except media.MediaError as e:
+            return {"error": str(e)}
     conversation_id = conversation_id or memory.start_conversation(resident_id)
+    tracer = Tracer()
+    content, photo_id = [{"text": prompt}], None
+    if raw:
+        photo_id = memory.add_photo(conversation_id, resident_id, raw, media_type)
+        try:
+            description = media.describe_photo(raw)
+            memory.set_photo_description(photo_id, description)
+            tracer.log(f"PHOTO described <- {description[:160]!r}")
+            content.append({"text": f"{PHOTO_MARK} {description}"})
+        except media.MediaUnavailable as e:
+            tracer.log(f"PHOTO not described <- {str(e)[:160]}")
+            content.append({"text": f"{PHOTO_MARK} {PHOTO_UNAVAILABLE}"})  # marked: not the resident's words
     with _LOCK:
-        tracer = Tracer()
         agent = Agent(
             model=MODEL, tools=TOOLS, hooks=[tracer], agent_id="reservations",
             system_prompt=system_prompt(resident_id),  # rebuilt each time: today's date and what is remembered
@@ -447,9 +532,10 @@ def chat(resident_id: str, conversation_id: str | None, prompt: str) -> dict:
         if os.getenv("LLM_PROVIDER", "ollama") == "ollama":
             hide_narration_next_to_tool_calls(agent.messages)
         CURRENT = Context(resident_id, conversation_id, memory.next_turn(conversation_id), agent)
-        memory.add_message(conversation_id, "user", prompt)
+        memory.add_message(conversation_id, "user", prompt, photo_id=photo_id)
         try:
-            answer = str(agent(prompt)).strip()
+            # The model sometimes repeats the photo label; it is for the model only.
+            answer = str(agent(content if len(content) > 1 else prompt)).replace(PHOTO_MARK, "").strip()
             if answer in ("", "[blank text]"):  # small local models sometimes return nothing
                 tracer.log("EMPTY answer from the model; a fallback reply was shown")
                 answer = FALLBACK_REPLY
@@ -471,7 +557,17 @@ def invoke(payload):
     if payload.get("reset"):  # older clients: a new conversation simply starts without a conversation_id
         return {"result": "New conversation started.", "trace": []}
     if action == "chat":
-        return chat(resident, conversation_id, payload.get("prompt") or "Hello")
+        photo = payload.get("photo")
+        prompt = payload.get("prompt") or ("Here is a photo." if photo else "Hello")
+        return chat(resident, conversation_id, prompt, photo)
+    if action == "transcribe":  # spec 003: the audio is turned into text in memory and never stored
+        try:
+            names = ", ".join(f["name"] for f in db.list_facilities())
+            return {"text": media.transcribe(media.check_audio(payload.get("audio")), hint=f"Park facilities: {names}.")}
+        except media.MediaError as e:
+            return {"error": str(e)}
+        except media.MediaUnavailable:
+            return {"error": "Speech-to-text is not available right now."}
     if action == "list":
         return {"conversations": memory.list_conversations(resident)}
     if action == "open":
