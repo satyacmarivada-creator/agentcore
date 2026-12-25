@@ -5,7 +5,7 @@ All three demos on one page. Each one was recorded on a laptop against the local
 model in Ollama (`qwen2.5:3b`). No AWS is involved. The bar at the top of each video shows the address the page was
 loaded from. Waits for the model are fast-forwarded and marked on screen.
 
-The animations below play on this page. Click one, or its "Watch" link, for the MP4.
+To watch them with video players, open the **[demo video site](https://satyacmarivada-creator.github.io/agentcore/)**. The animations below play on this page. Click one, or its "Watch" link, for the MP4.
 
 ## 1. Booking a pavilion (1 min)
 

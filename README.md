@@ -12,7 +12,7 @@ Residents can ask in plain language to:
 
 ## Demo
 
-**[All demo videos on one page](DEMOS.md)**
+**[Watch all demo videos on one page](https://satyacmarivada-creator.github.io/agentcore/)** (video players, hosted on GitHub Pages; a [GIF version](DEMOS.md) is in the repo)
 
 ![Demo: finding a pavilion, checking availability, and booking it](docs/demo.gif)
 
@@ -414,6 +414,6 @@ download), then open Claude Code in this folder; the `/speckit-*` skills are in 
 - `chat.py`: terminal chat client that prints the trace (`new` starts a new conversation)
 - `.specify/`, `.claude/skills/`: Spec Kit templates, scripts, constitution and skills
 - `specs/`: feature specifications
-- `DEMOS.md`: all demo videos on one page
+- `DEMOS.md`: all demo videos on one page (GIFs); `docs/index.html`: the same videos with players, served by GitHub Pages
 - `docs/`: demo videos (`demo.mp4`, `memory-short-term.mp4`, `memory-long-term.mp4`), animated versions
   (`.gif`) and screenshots
