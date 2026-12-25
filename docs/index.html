@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parks &amp; Recreation Reservations Agent: demo videos</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1f2328; --muted:#59636e; --bg:#ffffff; --card:#f6f8fa; --line:#d1d9e0; --accent:#1a7f37; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --muted:#9198a1; --bg:#0d1117; --card:#151b23; --line:#3d444d; --accent:#3fb950; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 980px; margin: 0 auto; padding: 40px 20px 64px; }
+  h1 { font-size: 1.9rem; margin: 0 0 8px; line-height:1.25; }
+  .lede { color: var(--muted); margin: 0 0 12px; max-width: 70ch; }
+  .links { margin: 0 0 32px; }
+  .links a { color: var(--accent); margin-right: 18px; }
+  nav { display:flex; flex-wrap:wrap; gap:8px; margin: 0 0 36px; }
+  nav a { padding:6px 12px; border:1px solid var(--line); border-radius:999px; color:var(--fg); text-decoration:none; font-size:.92rem; }
+  nav a:hover { border-color: var(--accent); }
+  section { background: var(--card); border:1px solid var(--line); border-radius: 12px; padding: 22px; margin: 0 0 28px; }
+  h2 { font-size: 1.3rem; margin: 0 0 4px; }
+  .len { color: var(--muted); font-size: .9rem; margin: 0 0 14px; }
+  video { width:100%; border-radius: 8px; border:1px solid var(--line); background:#000; display:block; }
+  ul { margin: 14px 0 0; padding-left: 1.2em; }
+  li { margin: 4px 0; }
+  .note { color: var(--muted); font-size: .92rem; max-width: 75ch; }
+  code { font-size: .9em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Parks &amp; Recreation Reservations Agent: demo videos</h1>
+  <p class="lede">An AI agent that finds and books park facilities, built on Amazon Bedrock AgentCore and run fully on a
+  laptop: the agent at <code>localhost:8080</code>, the chat UI, and a local model (<code>qwen2.5:3b</code> in Ollama).
+  No AWS is involved. The bar at the top of each video shows the address the page was loaded from.
+  Waits for the model are fast-forwarded and marked on screen.</p>
+  <p class="links">
+    <a href="https://github.com/satyacmarivada-creator/agentcore">Agent code</a>
+    <a href="https://github.com/satyacmarivada-creator/agentcore-ui">Chat UI code</a>
+  </p>
+
+  <nav>
+    <a href="#booking">1. Booking</a>
+    <a href="#short-term">2. Short-term memory</a>
+    <a href="#long-term">3. Long-term memory</a>
+  </nav>
+
+  <section id="booking">
+    <h2>1. Booking a pavilion</h2>
+    <p class="len">1 min</p>
+    <video controls preload="metadata" poster="booking-confirmed.png" src="demo.mp4"></video>
+    <ul>
+      <li>The resident finds a pavilion, checks that it is free, and books it.</li>
+      <li>They ask to book without giving contact details. The model tries to fill in placeholders, the code refuses,
+      and the agent asks the resident instead.</li>
+      <li>The booking is saved only after the resident confirms the quote.</li>
+    </ul>
+  </section>
+
+  <section id="short-term">
+    <h2>2. Short-term memory: conversation history</h2>
+    <p class="len">2 min</p>
+    <video controls preload="metadata" src="memory-short-term.mp4"></video>
+    <ul>
+      <li>A quote belongs to its conversation: another resident's "yes" books nothing.</li>
+      <li>The agent is restarted and the page reloaded. The conversation comes back and the quote is confirmed.</li>
+      <li>The sidebar: new chat, reopen an old conversation, delete one.</li>
+    </ul>
+  </section>
+
+  <section id="long-term">
+    <h2>3. Long-term memory</h2>
+    <p class="len">2 min 20 s</p>
+    <video controls preload="metadata" poster="history-and-memory.png" src="memory-long-term.mp4"></video>
+    <ul>
+      <li>After a booking the agent offers to remember the resident's name and email, and saves them only when the
+      resident agrees.</li>
+      <li>A second booking, in a new chat, does not ask for them again.</li>
+      <li>Two matching bookings make a "usual" booking. Then "book my usual", "what do you remember", and Forget me.</li>
+    </ul>
+  </section>
+
+  <p class="note">How these were recorded: a headless browser drove the UI on the same laptop. When the small model
+  did not finish a step, the recorder retried in other words, and each retry is captioned in the video. The model's own
+  mistakes are left in.</p>
+</main>
+</body>
+</html>
