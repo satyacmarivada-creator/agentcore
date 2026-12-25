@@ -1,7 +1,7 @@
 # Demo videos
 
 All three demos on one page. Each one was recorded on a laptop against the local agent
-(`localhost:8080`), the chat UI ([agentcore-ui](https://github.com/satyacmarivada-creator/agentcore-ui)) and a local
+on `localhost`, the chat UI ([agentcore-ui](https://github.com/satyacmarivada-creator/agentcore-ui)) and a local
 model in Ollama (`qwen2.5:3b`). No AWS is involved. The bar at the top of each video shows the address the page was
 loaded from. Waits for the model are fast-forwarded and marked on screen.
 
