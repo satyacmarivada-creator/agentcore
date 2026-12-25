@@ -12,6 +12,8 @@ Residents can ask in plain language to:
 
 ## Demo
 
+**[All demo videos on one page](DEMOS.md)**
+
 ![Demo: finding a pavilion, checking availability, and booking it](docs/demo.gif)
 
 **[Watch the demo video (MP4, 1 min)](docs/demo.mp4)**. A full booking with the chat UI
@@ -412,5 +414,6 @@ download), then open Claude Code in this folder; the `/speckit-*` skills are in 
 - `chat.py`: terminal chat client that prints the trace (`new` starts a new conversation)
 - `.specify/`, `.claude/skills/`: Spec Kit templates, scripts, constitution and skills
 - `specs/`: feature specifications
+- `DEMOS.md`: all demo videos on one page
 - `docs/`: demo videos (`demo.mp4`, `memory-short-term.mp4`, `memory-long-term.mp4`), animated versions
   (`.gif`) and screenshots
